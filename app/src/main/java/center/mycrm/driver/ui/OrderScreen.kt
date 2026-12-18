@@ -106,7 +106,7 @@ fun OrderScreen(
             "order" to order.orderNum,
             "driver" to driverName,
             "seller" to (order.sellerName?.takeIf { it.isNotBlank() } ?: "Pure Peptides"),
-            "amount" to Rules.fmtAed(order.amountDue),
+            "amount" to Rules.fmtAed(if (order.split) order.cashToCollect else order.amountDue),   // v1.11: split → only the cash part
             "window" to order.scheduleText,
             "address" to order.addressText
         )
@@ -121,7 +121,7 @@ fun OrderScreen(
     var cashTaken by rememberSaveable { mutableStateOf<Double?>(null) }
     val isCash = order.paymentMode == Rules.PaymentMode.CASH
     // v1.7: Link on delivery — photo 1 of 2 is the client's payment confirmation
-    val isLink = Rules.needsPaymentPhoto(order.paymentStatus)
+    val isLink = order.needsPaymentPhoto   // v1.11: split orders — from the server
     var payNoPhotoAsk by rememberSaveable { mutableStateOf(false) }
     var paySkipAsk by rememberSaveable { mutableStateOf(false) }
 
@@ -547,17 +547,23 @@ private fun PaySkipDialog(order: Order, onConfirm: (String) -> Unit, onDismiss: 
 @Composable
 private fun MoneyCard(order: Order) {
     val (title, amount, color, hint) = when (order.paymentMode) {
-        Rules.PaymentMode.CASH -> Quad(
+        Rules.PaymentMode.CASH -> if (order.split) Quad(   // v1.11: split payment — the driver sees only the cash part
+            "CASH TO COLLECT", Rules.fmtAed(order.cashToCollect), Palette.Orange,
+            "Split payment — collect this cash" + (if (order.splitLink) "\n🔗 + link payment: take a photo of the client's payment confirmation" else "") +
+                (if (order.cashToCollect <= 0.0) " — amount is 0, check with the dispatcher" else "")
+        ) else Quad(
             "CASH TO COLLECT", Rules.fmtAed(order.cashToCollect), Palette.Orange,
             "Payment: " + (order.paymentStatus ?: "") + (if (order.vatApplied) " · incl. 5% VAT" else "") +
                 (if (order.cashToCollect <= 0.0) " — amount is 0, check with the dispatcher" else "")
         )
-        Rules.PaymentMode.LINK -> Quad("PAYMENT LINK AT THE DOOR", Rules.fmtAed(order.amountDue), MaterialTheme.colorScheme.secondary,
+        Rules.PaymentMode.LINK -> if (order.split) Quad("PAYMENT LINK AT THE DOOR", "", MaterialTheme.colorScheme.secondary,
+            "Split payment — no cash. Take a photo of the client's payment confirmation")
+        else Quad("PAYMENT LINK AT THE DOOR", Rules.fmtAed(order.amountDue), MaterialTheme.colorScheme.secondary,
             "Payment: " + (order.paymentStatus ?: "") + (if (order.vatApplied) " · incl. 5% VAT" else "") + " — customer pays by link at the door")
         Rules.PaymentMode.NONE -> Quad("NOTHING TO COLLECT", "", Palette.Green, "Payment: " + (order.paymentStatus ?: ""))   // v1.7: no total — the driver does not need it
         Rules.PaymentMode.UNKNOWN -> Quad(
             if (order.paymentStatus.isNullOrBlank()) "PAYMENT NOT SET" else "CHECK PAYMENT",
-            Rules.fmtAed(order.amountDue),
+            if (order.showLinkAmount) Rules.fmtAed(order.amountDue) else "",   // v1.11: split → no amount
             Palette.Red,
             (if (order.paymentStatus.isNullOrBlank()) "" else "Payment: \"" + order.paymentStatus + "\" — ") + "ask the dispatcher before you take money"
         )
@@ -641,8 +647,8 @@ private fun MoneyLine(order: Order, cash: Double? = null) {
                 Text("Cash to collect: " + Rules.fmtAed(order.cashToCollect), fontWeight = FontWeight.Bold, color = Palette.Orange)
             }
         }
-        Rules.PaymentMode.LINK -> Text("Paid by link: " + Rules.fmtAed(order.amountDue), fontWeight = FontWeight.Bold)
-        Rules.PaymentMode.UNKNOWN -> Text("Check payment with the dispatcher — amount " + Rules.fmtAed(order.amountDue), fontWeight = FontWeight.Bold, color = Palette.Red)
+        Rules.PaymentMode.LINK -> Text(if (order.showLinkAmount) "Paid by link: " + Rules.fmtAed(order.amountDue) else "Paid by link", fontWeight = FontWeight.Bold)
+        Rules.PaymentMode.UNKNOWN -> Text("Check payment with the dispatcher" + (if (order.showLinkAmount) " — amount " + Rules.fmtAed(order.amountDue) else ""), fontWeight = FontWeight.Bold, color = Palette.Red)
         Rules.PaymentMode.NONE -> Text("Nothing to collect", fontWeight = FontWeight.Bold)
     }
 }

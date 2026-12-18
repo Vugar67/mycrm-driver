@@ -442,7 +442,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Link on delivery: the payment confirmation (photo or reason) must be there before the order can be closed. */
     private fun paymentMissing(order: Order): Boolean {
-        if (!Rules.needsPaymentPhoto(order.paymentStatus)) return false
+        if (!order.needsPaymentPhoto) return false   // v1.11
         val p = _state.value.payPhoto
         if (p == null || p.orderId != order.id || !p.ready) {
             toast("Take the photo of the client's payment confirmation first")
@@ -475,7 +475,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun paymentArgs(order: Order): Pair<String?, String?> {
-        if (!Rules.needsPaymentPhoto(order.paymentStatus)) return null to null
+        if (!order.needsPaymentPhoto) return null to null   // v1.11
         val p = _state.value.payPhoto ?: return null to null
         return p.uploadedPath to (if (p.uploadedPath == null) p.skipReason else null)
     }

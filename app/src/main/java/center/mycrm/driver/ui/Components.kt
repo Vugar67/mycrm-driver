@@ -92,10 +92,10 @@ fun Chip(text: String, container: Color, content: Color, modifier: Modifier = Mo
 fun PaymentChip(order: Order) {
     val scheme = MaterialTheme.colorScheme
     when (order.paymentMode) {
-        Rules.PaymentMode.CASH -> Chip("CASH " + Rules.fmtAed(order.cashToCollect), Palette.Orange, Color.White)
-        Rules.PaymentMode.LINK -> Chip("LINK " + Rules.fmtAed(order.amountDue), scheme.secondary, scheme.onSecondary)
+        Rules.PaymentMode.CASH -> Chip("CASH " + Rules.fmtAed(order.cashToCollect) + (if (order.split && order.splitLink) " + LINK" else ""), Palette.Orange, Color.White)   // v1.11: split → no link amount
+        Rules.PaymentMode.LINK -> Chip(if (order.showLinkAmount) "LINK " + Rules.fmtAed(order.amountDue) else "LINK", scheme.secondary, scheme.onSecondary)
         Rules.PaymentMode.NONE -> Chip("NO CASH", scheme.surfaceVariant, scheme.onSurfaceVariant)
-        Rules.PaymentMode.UNKNOWN -> Chip("? " + Rules.fmtAed(order.amountDue), Palette.Red, Color.White)
+        Rules.PaymentMode.UNKNOWN -> Chip(if (order.showLinkAmount) "? " + Rules.fmtAed(order.amountDue) else "? PAYMENT", Palette.Red, Color.White)   // v1.11: split → no amount
     }
 }
 

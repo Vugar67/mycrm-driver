@@ -117,6 +117,10 @@ object Rules {
         else -> 0.0
     }
 
+    /** v1.11: cash of a split order = the cash part the server computed (driver_order_money); no cash part → 0. */
+    fun splitCash(mode: PaymentMode, cashPart: Double?): Double =
+        if (mode == PaymentMode.CASH && cashPart != null && cashPart > 0) round2(cashPart) else 0.0
+
     /** Σ(price × qty) of the order lines (qty defaults to 1, price to 0 — same as the core). */
     fun itemsSubtotal(lines: List<Pair<Double?, Double?>>): Double =
         lines.sumOf { (price, qty) -> (price ?: 0.0) * (qty ?: 1.0) }

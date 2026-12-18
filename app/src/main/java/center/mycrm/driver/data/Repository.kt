@@ -138,9 +138,11 @@ class Repository(private val sb: SupabaseClient) {
         }
 
         // cash = Σ(price × qty) + delivery − discount, like the core's WhatsApp message to the driver
+        val money = loadMoney(loaded.map { it.id })   // v1.11: split payments — only the cash part
         val withAmounts = loaded.map { o ->
             val lines = items[o.id]
-            if (lines.isNullOrEmpty()) o else o.copy(itemsSubtotal = Rules.itemsSubtotal(lines.map { it.price to it.quantity }))
+            val o1 = if (lines.isNullOrEmpty()) o else o.copy(itemsSubtotal = Rules.itemsSubtotal(lines.map { it.price to it.quantity }))
+            withMoney(o1, money)
         }
         // the usual order (priority → date → window → number), then the driver's own sequence on top of it (v1.4)
         val orders = Rules.applyRoute(
@@ -163,7 +165,44 @@ class Repository(private val sb: SupabaseClient) {
                 "limit" to "200"
             )
         )
-        return Snapshot(orders, items, Parse.orders(doneRaw), routeAvailable = !routeMissing, trips = loadTrips(), pickupAvailable = !pickupMissing, geoAvailable = !geoMissing)
+        val done = Parse.orders(doneRaw)
+        val doneMoney = loadMoney(done.map { it.id })
+        return Snapshot(orders, items, done.map { withMoney(it, doneMoney) }, routeAvailable = !routeMissing, trips = loadTrips(), pickupAvailable = !pickupMissing, geoAvailable = !geoMissing)
+    }
+
+    /** v1.11: what driver_order_money says about one order (add_split_payment.sql). */
+    data class Money(val split: Boolean, val cash: Double?, val link: Boolean)
+
+    /** v1.11 (18.12.2026): split payments — per order only the cash part and whether a link photo is needed; the link amount is
+     *  never sent. Before add_split_payment.sql the function is missing (404 / its name in the error) → no split orders (everything
+     *  as in v1.10). ANY other failure (timeout, 5xx, no network) is thrown: the snapshot is not refreshed and the screen keeps the
+     *  previous, correct amounts — never a split order shown as plain COD with the full amount (review Fable 18.12, № 3). */
+    private suspend fun loadMoney(ids: List<String>): Map<String, Money> {
+        val clean = ids.filter { it.isNotEmpty() }
+        if (clean.isEmpty()) return emptyMap()
+        val out = HashMap<String, Money>()
+        try {
+            for (chunk in clean.chunked(100)) {
+                val arr = sb.rpc("driver_order_money", JSONObject().put("p_order_ids", JSONArray(chunk))) as? JSONArray
+                    ?: throw IllegalStateException("driver_order_money: unexpected answer")
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("order_id", "")
+                    if (id.isEmpty()) continue
+                    val cash = if (o.isNull("cash_due")) null else o.optDouble("cash_due").takeIf { !it.isNaN() }
+                    out[id] = Money(o.optBoolean("split", false), cash, o.optBoolean("link_photo", false))
+                }
+            }
+        } catch (e: SupabaseException) {
+            // only "the function is not there yet" means "no split orders"; anything else must not show the full amount
+            if (e.status == 404 || e.message?.contains("driver_order_money") == true) return emptyMap() else throw e
+        }
+        return out
+    }
+
+    private fun withMoney(o: Order, money: Map<String, Money>): Order {
+        val m = money[o.id] ?: return o
+        return if (m.split) o.copy(split = true, splitCash = m.cash, splitLink = m.link) else o
     }
 
     /** v1.5: without add_trips.sql the function is missing → no trips (asked again every 5 minutes). */

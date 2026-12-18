@@ -62,13 +62,26 @@ data class Order(
     /** v1.10: the stored map point (add_order_geo.sql, resolved server side): geo_src pin | district | none; null = not yet. */
     val geoLat: Double? = null,
     val geoLng: Double? = null,
-    val geoSrc: String? = null
+    val geoSrc: String? = null,
+    /** v1.11 (18.12.2026): split payment (add_split_payment.sql) — the order is paid in parts. The driver sees ONLY the cash
+     *  part (admin, 18.12.2026): [splitCash] from driver_order_money, never the link amount; [splitLink] = a link part is paid
+     *  at the door → photo of the confirmation. Not split → everything as before. */
+    val split: Boolean = false,
+    val splitCash: Double? = null,
+    val splitLink: Boolean = false
 ) {
     /** v1.10: the map can show this order. */
     val hasMapPoint: Boolean get() = Rules.hasMapPoint(geoSrc, geoLat, geoLng)
 
     val cashToCollect: Double
-        get() = Rules.cashToCollect(total, subtotal, deliveryCharge, discount, paymentStatus, itemsSubtotal, vatApplied)
+        get() = if (split) Rules.splitCash(paymentMode, splitCash)
+                else Rules.cashToCollect(total, subtotal, deliveryCharge, discount, paymentStatus, itemsSubtotal, vatApplied)
+
+    /** v1.11: a link payment at the door → the payment-confirmation photo (split: from the server, else by payment status). */
+    val needsPaymentPhoto: Boolean get() = if (split) splitLink else Rules.needsPaymentPhoto(paymentStatus)
+
+    /** v1.11: the link amount may be shown only on an order that is not split (admin, 18.12.2026). */
+    val showLinkAmount: Boolean get() = !split
 
     val amountDue: Double get() = Rules.amountDue(total, subtotal, deliveryCharge, discount, itemsSubtotal, vatApplied)
 

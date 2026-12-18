@@ -649,4 +649,14 @@ class RulesTest {
         assertNull(Rules.noPointLine(emptyList()))
         assertEquals("No map point: ORD-1, ORD-2", Rules.noPointLine(listOf("ORD-1", "ORD-2")))
     }
+
+    // v1.11 (18.12.2026): split payment — the driver sees only the cash part the server computed
+    @Test
+    fun splitOrderCollectsOnlyTheCashPart() {
+        assertEquals(848.20, Rules.splitCash(Rules.PaymentMode.CASH, 848.2), 0.001)
+        assertEquals(0.0, Rules.splitCash(Rules.PaymentMode.CASH, null), 0.001)
+        assertEquals(0.0, Rules.splitCash(Rules.PaymentMode.CASH, 0.0), 0.001)
+        assertEquals(0.0, Rules.splitCash(Rules.PaymentMode.LINK, 500.0), 0.001)   // no cash part → nothing in cash
+        assertEquals(10.01, Rules.splitCash(Rules.PaymentMode.CASH, 10.005), 0.001)
+    }
 }
