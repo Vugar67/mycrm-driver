@@ -342,7 +342,8 @@ fun OrderScreen(
             onConfirm = { amount ->
                 cashAsk = false
                 cashTaken = amount
-                startCapture(PodKind.DELIVERED, null)
+                // v1.11.1: a split order with a link part — after the cash comes the payment-confirmation photo (1 of 2), then the door
+                if (isLink) startCapture(PodKind.PAYMENT, null) else startCapture(PodKind.DELIVERED, null)
             },
             onDismiss = { cashAsk = false }
         )
