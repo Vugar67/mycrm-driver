@@ -50,6 +50,9 @@ jobs:
           CORE="${VER%%-*}"
           IFS='.' read -r MA MI PA <<< "$CORE"
           CODE=$(( ${MA:-0} * 10000 + ${MI:-0} * 100 + ${PA:-0} ))
+          # v1.13: a pre-release tag (v1.13.0-rc1) gets code − 1, so the final v1.13.0 is an update for the phone that tested the rc
+          # (two rc builds share a code: Android reinstalls an equal code over itself, only a downgrade is refused)
+          if [ "$IS_RELEASE" = "true" ] && [ "$VER" != "$CORE" ]; then CODE=$(( CODE - 1 )); fi
           [ "$CODE" -lt 1 ] && CODE=1
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
@@ -106,10 +109,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
-          NOTES="notes/${TAG}.md"
+          # v1.13: a tag with a suffix (v1.13.0-rc1) is a PRE-RELEASE — the phones update only from /releases/latest, so it reaches
+          # only the phone that installs the APK by hand; the plain tag (v1.13.0) is the real release for everyone.
+          BASE="${TAG%%-*}"
+          NOTES="notes/${TAG}.md"; [ -f "$NOTES" ] || NOTES="notes/${BASE}.md"
           if [ -f "$NOTES" ]; then cp "$NOTES" release-notes.md; else echo "MyCRM Driver ${TAG}" > release-notes.md; fi
-          gh release create "$TAG" dist/mycrm-driver.apk "dist/mycrm-driver-${TAG}.apk" \
-            --title "MyCRM Driver ${TAG}" --notes-file release-notes.md --latest
+          if [ "$TAG" != "$BASE" ]; then KIND="--prerelease"; else KIND="--latest"; fi
+          # the release may already exist — made in the GitHub web UI ("Draft a new release" with a new tag): then only attach the APKs
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/mycrm-driver.apk "dist/mycrm-driver-${TAG}.apk" --clobber
+            gh release edit "$TAG" --title "MyCRM Driver ${TAG}" --notes-file release-notes.md $KIND
+          else
+            gh release create "$TAG" dist/mycrm-driver.apk "dist/mycrm-driver-${TAG}.apk" \
+              --title "MyCRM Driver ${TAG}" --notes-file release-notes.md $KIND
+          fi
 
       - name: Write log to ci-logs branch
         if: always()
