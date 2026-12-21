@@ -1,7 +1,7 @@
-run: 20  ref: main  sha: f97221064c22abdd9c3bb849266356511ada2c96
+run: 35  ref: main  sha: a3556a970a3f852ac513bc1da60d65ac3c17b80d
 status: success
-version: 0.0.20-dev code 20
-time: 2026-10-23T17:37:12Z
+version: 0.0.35-dev code 35
+time: 2026-12-21T16:41:51Z
 
 ===== errors =====
 
@@ -15,12 +15,12 @@ Daemon will be stopped at the end of the build
 > Task :app:generateDebugResValues FROM-CACHE
 > Task :app:checkDebugAarMetadata
 > Task :app:mapDebugSourceSetPaths
-> Task :app:generateDebugResources FROM-CACHE
-> Task :app:mergeDebugResources FROM-CACHE
-> Task :app:packageDebugResources FROM-CACHE
-> Task :app:parseDebugLocalResources FROM-CACHE
+> Task :app:generateDebugResources
+> Task :app:packageDebugResources
+> Task :app:mergeDebugResources
 > Task :app:createDebugCompatibleScreenManifests
 > Task :app:extractDeepLinksDebug FROM-CACHE
+> Task :app:parseDebugLocalResources
 > Task :app:processDebugMainManifest
 > Task :app:processDebugManifest
 > Task :app:javaPreCompileDebug FROM-CACHE
@@ -28,19 +28,22 @@ Daemon will be stopped at the end of the build
 > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
 > Task :app:processDebugManifestForPackage
 > Task :app:processDebugResources
+
 > Task :app:compileDebugKotlin
+w: file:///home/runner/work/mycrm-driver/mycrm-driver/app/src/main/java/center/mycrm/driver/duty/CallMonitor.kt:217:139 Java type mismatch: inferred type is 'kotlin.Nothing?', but 'kotlin.String' was expected.
+
 > Task :app:compileDebugJavaWithJavac
 > Task :app:processDebugJavaRes
-> Task :app:bundleDebugClassesToRuntimeJar
 > Task :app:bundleDebugClassesToCompileJar
+> Task :app:bundleDebugClassesToRuntimeJar
 > Task :app:compileDebugUnitTestKotlin
 > Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
 > Task :app:processDebugUnitTestJavaRes
 > Task :app:testDebugUnitTest
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1792776967671.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1797871259411.json
 
-BUILD SUCCESSFUL in 49s
-24 actionable tasks: 16 executed, 8 from cache
+BUILD SUCCESSFUL in 37s
+24 actionable tasks: 20 executed, 4 from cache
 
 ===== build (tail) =====
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.10.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
@@ -92,12 +95,13 @@ Unable to strip the following libraries, packaging them as they are: libandroidx
 > Task :app:packageDebug
 > Task :app:createDebugApkListingFileRedirect
 > Task :app:assembleDebug
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_3-1792777013638.json
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_3-1797871297054.json
 
-BUILD SUCCESSFUL in 19s
+BUILD SUCCESSFUL in 14s
 37 actionable tasks: 14 executed, 5 from cache, 18 up-to-date
 
 ===== signer =====
 
 ===== test reports =====
-<testsuite name="center.mycrm.driver.core.RulesTest" tests="56" skipped="0" failures="0" errors="0" timestamp="2026-10-23T17:36:49" hostname="runnervm8k3b6" time="0.163">
+<testsuite name="center.mycrm.driver.core.CallRulesTest" tests="32" skipped="0" failures="0" errors="0" timestamp="2026-12-21T16:41:33" hostname="runnervmee2he" time="0.056">
+<testsuite name="center.mycrm.driver.core.RulesTest" tests="65" skipped="0" failures="0" errors="0" timestamp="2026-12-21T16:41:33" hostname="runnervmee2he" time="0.071">
