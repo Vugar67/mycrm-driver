@@ -3,6 +3,7 @@
 package center.mycrm.driver.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -22,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +38,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,7 +116,10 @@ fun DeliveriesTab(
     route: RouteActions,
     onTripDone: (Trip) -> Unit = {},
     scan: ScanActions = ScanActions(false, false, null, {}, {}),
-    onOpenMap: (() -> Unit)? = null   // v1.10: null = the map is not available (add_order_geo.sql not run)
+    onOpenMap: (() -> Unit)? = null,   // v1.10: null = the map is not available (add_order_geo.sql not run)
+    duty: center.mycrm.driver.duty.CallMonitor.DutySnapshot? = null,   // v1.13: null = calls not in the database yet → no switch
+    onSetOnDuty: (Boolean) -> Unit = {},
+    onDutySetup: () -> Unit = {}
 ) {
     val trips = state.tripsPlanned
     val launchScan = rememberBagScanner(scan.onScanned)
@@ -131,6 +138,8 @@ fun DeliveriesTab(
         return
     }
     if (state.orders.isEmpty() && trips.isEmpty()) {
+        Column(Modifier.fillMaxSize()) {
+        if (duty != null) DutyRow(duty, onSetOnDuty, onDutySetup)
         Column(
             Modifier.fillMaxSize().padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -149,6 +158,7 @@ fun DeliveriesTab(
                 if (scan.available) ScanButton(scan, launchScan)
             }
         }
+        }
         return
     }
     val totalCash = state.orders.sumOf { it.cashToCollect }
@@ -164,6 +174,7 @@ fun DeliveriesTab(
     }
 
     Column(Modifier.fillMaxSize()) {
+        if (duty != null && mode == RouteMode.NONE) DutyRow(duty, onSetOnDuty, onDutySetup)   // v1.13
         // the bar stays while a mode is on, even if the list shrinks to one order — Done / Cancel must stay reachable
         if (mode != RouteMode.NONE) {
             when (mode) {
@@ -649,15 +660,40 @@ fun SettingsTab(
     appVersion: String,
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onSetOnDuty: (Boolean) -> Unit = {},
+    onDutySetup: () -> Unit = {}
 ) {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         val id = state.identity
         SectionTitle("SIGNED IN AS")
         Text(id?.driverName ?: "—", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(id?.email ?: "", color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!id?.driverPhone.isNullOrBlank()) {
             Text(Rules.formatPhone(id?.driverPhone), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        if (state.duty.available) {   // v1.13: On duty — the pickup call
+            Spacer(Modifier.height(24.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+            SectionTitle("ON DUTY — PICKUP CALLS")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (state.duty.onDuty) "On duty — the phone rings when the dispatcher calls you" else "Off duty — no pickup calls",
+                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                    val d = state.duty
+                    val line = buildList {
+                        if (d.onDuty) add(if (d.serviceRunning) "service running" else "service not running")
+                        d.lastPollMs?.let { add("last check " + java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss").format(java.time.Instant.ofEpochMilli(it).atZone(Rules.DUBAI))) }
+                        d.lastError?.let { add("⚠ $it") }
+                    }.joinToString(" · ")
+                    if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = state.duty.onDuty, onCheckedChange = onSetOnDuty)
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = onDutySetup, modifier = Modifier.fillMaxWidth()) { Text("On duty setup (battery, autostart, test ring)") }
         }
 
         Spacer(Modifier.height(24.dp))
@@ -690,9 +726,36 @@ fun SettingsTab(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(32.dp))
         OutlinedButton(onClick = onSignOut, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Text("Log out", color = MaterialTheme.colorScheme.error, fontSize = 16.sp)
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+/** v1.13: the On duty switch on top of My deliveries — one line, always visible. */
+@Composable
+fun DutyRow(duty: center.mycrm.driver.duty.CallMonitor.DutySnapshot, onSetOnDuty: (Boolean) -> Unit, onDutySetup: () -> Unit) {
+    val ctx = LocalContext.current
+    // Android 13+: ask for notifications first, switch on when the system answers (granted or not — the sound works either way,
+    // only the notification / the self-opening screen need it); the setup screen shows the red line if it was refused
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { onSetOnDuty(true) }
+    Surface(color = if (duty.onDuty) Palette.Green.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).tap(onDutySetup)) {
+                Text(
+                    if (duty.onDuty) "🔔 On duty — pickup calls ring" else "🔕 Off duty — tap the switch at the start of your shift",
+                    fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium,
+                    color = if (duty.onDuty) Palette.Green else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (duty.onDuty && duty.lastError != null) Text("⚠ " + duty.lastError, style = MaterialTheme.typography.bodySmall, color = Palette.Red)
+                else if (duty.onDuty && !duty.serviceRunning) Text("service not running — switch off and on, then check the setup", style = MaterialTheme.typography.bodySmall, color = Palette.Red)
+            }
+            Switch(checked = duty.onDuty, onCheckedChange = { on ->
+                if (on && android.os.Build.VERSION.SDK_INT >= 33 && !center.mycrm.driver.duty.Notifications.allowed(ctx)) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                else onSetOnDuty(on)
+            })
         }
     }
 }

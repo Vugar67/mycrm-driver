@@ -258,6 +258,12 @@ class SupabaseClient(context: Context) {
     }
 
     companion object {
+        /** v1.13: one client per process — the On duty service and the screens share the session and its refresh lock
+         *  (two clients refreshing the same refresh token at once would sign the other one out). */
+        @Volatile private var instance: SupabaseClient? = null
+        fun get(context: Context): SupabaseClient =
+            instance ?: synchronized(this) { instance ?: SupabaseClient(context.applicationContext).also { instance = it } }
+
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private const val K_ACCESS = "access_token"
         private const val K_REFRESH = "refresh_token"

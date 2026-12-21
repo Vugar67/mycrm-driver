@@ -659,4 +659,15 @@ class RulesTest {
         assertEquals(0.0, Rules.splitCash(Rules.PaymentMode.LINK, 500.0), 0.001)   // no cash part → nothing in cash
         assertEquals(10.01, Rules.splitCash(Rules.PaymentMode.CASH, 10.005), 0.001)
     }
+
+    // ---- v1.13: a pre-release on the phone is older than the same core released ----
+
+    @Test
+    fun preReleaseIsOlderThanTheSameCore() {
+        assertTrue(Rules.isNewerVersion("v1.13.0", "1.13.0-rc1"))
+        assertFalse(Rules.isNewerVersion("v1.13.0-rc1", "1.13.0"))
+        assertFalse(Rules.isNewerVersion("v1.13.0-rc2", "1.13.0-rc1"))   // two rc builds: same code, no offer (install by hand)
+        assertTrue(Rules.isNewerVersion("v1.13.1", "1.13.0-rc1"))
+        assertFalse(Rules.isNewerVersion("v1.13.0", "1.13.0"))
+    }
 }

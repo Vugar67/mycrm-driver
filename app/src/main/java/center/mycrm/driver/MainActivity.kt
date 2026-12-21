@@ -42,8 +42,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import center.mycrm.driver.duty.Notifications
 import center.mycrm.driver.ui.AppViewModel
+import center.mycrm.driver.ui.CallBanner
 import center.mycrm.driver.ui.DeliveriesTab
+import center.mycrm.driver.ui.DutySetupScreen
+import center.mycrm.driver.ui.PickupCallScreen
 import center.mycrm.driver.ui.DoneTab
 import center.mycrm.driver.ui.DriverTheme
 import center.mycrm.driver.ui.LoginScreen
@@ -78,10 +82,13 @@ class MainActivity : ComponentActivity() {
         })
 
         handleLink(intent)
+        // v1.13: launched by the call's full-screen intent with the phone locked → over the lock screen from the first frame
+        if (intent?.getBooleanExtra(Notifications.EXTRA_OPEN_CALL, false) == true) overLock(true)
+        handleCallIntent(intent)
 
         setContent {
             DriverTheme {
-                App(vm)
+                App(vm, onOverLock = ::overLock)
             }
         }
     }
@@ -89,6 +96,27 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleLink(intent)
+        handleCallIntent(intent)
+    }
+
+    /** v1.13: the pickup call notification (or its full-screen intent) → the call screen; the duty notification → the setup screen. */
+    private fun handleCallIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(Notifications.EXTRA_OPEN_CALL, false) == true) {
+            intent.removeExtra(Notifications.EXTRA_OPEN_CALL)
+            vm.onOpenCallIntent()
+        } else if (intent?.getBooleanExtra(Notifications.EXTRA_OPEN_SETUP, false) == true) {
+            intent.removeExtra(Notifications.EXTRA_OPEN_SETUP)
+            vm.openDutySetup()
+        }
+    }
+
+    /** v1.13: while the call screen is showing, the activity may appear over the lock screen and wake the display. */
+    private fun overLock(on: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT < 27) return
+        try {
+            setShowWhenLocked(on)
+            setTurnScreenOn(on)
+        } catch (_: Exception) { }
     }
 
     /** https://mycrm.center/driver/o/ORD-123456 or mycrmdriver://o/ORD-123456 → open that order. */
@@ -106,10 +134,13 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun App(vm: AppViewModel) {
+fun App(vm: AppViewModel, onOverLock: (Boolean) -> Unit = {}) {
     val state by vm.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // v1.13: the call screen may show over the lock screen; nothing else may
+    LaunchedEffect(state.screen == Screen.PickupCall) { onOverLock(state.screen == Screen.PickupCall) }
 
     // one clock for the Undo countdowns
     // v1.5: also while a trip done in the app can still be undone
@@ -154,6 +185,41 @@ fun App(vm: AppViewModel) {
 
     when (val screen = state.screen) {
         Screen.Loading -> LoadingScreen(state.bootError, onRetry = vm::bootstrap)
+        Screen.PickupCall -> {   // v1.13: the pickup call — no app bar, nothing to distract
+            androidx.activity.compose.BackHandler { vm.closeCallScreen() }
+            Scaffold(snackbarHost = { SnackbarHost(snackbar) }, containerColor = MaterialTheme.colorScheme.background) { padding ->
+                Box(Modifier.padding(padding).fillMaxSize()) {
+                    PickupCallScreen(
+                        call = state.duty.call,
+                        options = state.duty.options,
+                        busy = state.callBusy,
+                        ringing = state.duty.ringing,
+                        onEta = { m -> vm.answerCall("eta", m, null) },
+                        onCannot = { r -> vm.answerCall("cannot", null, r) },
+                        onStopRinging = vm::stopRinging,
+                        onClose = vm::closeCallScreen
+                    )
+                }
+            }
+        }
+        Screen.DutySetup -> {   // v1.13
+            androidx.activity.compose.BackHandler { vm.closeDutySetup() }
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbar) },
+                topBar = {
+                    TopAppBar(
+                        title = { Text("On duty", fontWeight = FontWeight.Bold) },
+                        navigationIcon = { TextButton(onClick = vm::closeDutySetup) { Text("‹ Back") } },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                    )
+                },
+                containerColor = MaterialTheme.colorScheme.background
+            ) { padding ->
+                Column(Modifier.padding(padding).fillMaxSize()) {
+                    DutySetupScreen(duty = state.duty, onSetOnDuty = vm::setOnDuty, onTestRing = vm::testRing, onStopRinging = vm::stopRinging, onBack = vm::closeDutySetup)
+                }
+            }
+        }
         Screen.Login -> LoginScreen(
             busy = state.busy,
             error = state.loginError,
@@ -177,6 +243,7 @@ fun App(vm: AppViewModel) {
                 containerColor = MaterialTheme.colorScheme.background
             ) { padding ->
                 Column(Modifier.padding(padding).fillMaxSize()) {
+                    state.duty.call?.let { CallBanner(it, state.duty.ringing, onOpen = vm::openCallScreen) }   // v1.13
                     StatusLine(state.offline, state.lastUpdateMs)
                     Box(Modifier.weight(1f)) {
                         MapScreen(state = state, onBack = vm::closeMap, onOpen = { vm.openOrder(it.id, fromMap = true) })
@@ -251,6 +318,7 @@ fun App(vm: AppViewModel) {
             ) { padding ->
                 Column(Modifier.padding(padding).fillMaxSize()) {
                     state.update?.let { if (!inDetail) UpdateBanner(it, state.updateBusy, vm::installUpdate) }
+                    state.duty.call?.let { CallBanner(it, state.duty.ringing, onOpen = vm::openCallScreen) }   // v1.13
                     StatusLine(state.offline, state.lastUpdateMs)
                     Box(Modifier.weight(1f)) {
                         if (inDetail) {
@@ -302,7 +370,10 @@ fun App(vm: AppViewModel) {
                                         onScanned = vm::onScanned,
                                         onDismiss = vm::dismissScanMessage
                                     ),
-                                    onOpenMap = if (state.geoAvailable) vm::openMap else null   // v1.10
+                                    onOpenMap = if (state.geoAvailable) vm::openMap else null,   // v1.10
+                                    duty = if (state.duty.available) state.duty else null,          // v1.13
+                                    onSetOnDuty = vm::setOnDuty,
+                                    onDutySetup = vm::openDutySetup
                                 )
                                 Tab.Done -> DoneTab(state, onUndo = vm::undoDelivered, nowMs = nowMs, onTripUndo = vm::tripUndo)
                                 Tab.Settings -> SettingsTab(
@@ -310,7 +381,9 @@ fun App(vm: AppViewModel) {
                                     appVersion = vm.appVersion,
                                     onCheckUpdate = vm::checkUpdate,
                                     onInstallUpdate = vm::installUpdate,
-                                    onSignOut = vm::signOut
+                                    onSignOut = vm::signOut,
+                                    onSetOnDuty = vm::setOnDuty,
+                                    onDutySetup = vm::openDutySetup
                                 )
                             }
                         }

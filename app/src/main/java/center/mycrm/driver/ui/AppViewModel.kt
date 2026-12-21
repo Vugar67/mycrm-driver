@@ -3,6 +3,7 @@ package center.mycrm.driver.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import center.mycrm.driver.core.CallRules
 import center.mycrm.driver.core.Rules
 import center.mycrm.driver.data.AuthRequiredException
 import center.mycrm.driver.data.DriverIdentity
@@ -12,6 +13,9 @@ import center.mycrm.driver.data.OrderItem
 import center.mycrm.driver.data.Repository
 import center.mycrm.driver.data.SupabaseClient
 import center.mycrm.driver.data.SupabaseException
+import center.mycrm.driver.duty.CallMonitor
+import center.mycrm.driver.duty.DutyPrefs
+import center.mycrm.driver.duty.DutyService
 import center.mycrm.driver.update.UpdateInfo
 import center.mycrm.driver.update.UpdateManager
 import kotlinx.coroutines.Job
@@ -36,6 +40,10 @@ sealed class Screen {
     data class OrderDetail(val orderId: String) : Screen()
     /** v1.10: the map of the driver's deliveries (opened from My deliveries). */
     data object Map : Screen()
+    /** v1.13: the pickup call — "come to the warehouse", answered with one tap */
+    data object PickupCall : Screen()
+    /** v1.13: one-time setup of On duty (notifications, battery, autostart, test ring) */
+    data object DutySetup : Screen()
 }
 
 enum class Tab { Deliveries, Done, Settings }
@@ -127,7 +135,12 @@ data class UiState(
     val scanBusy: Boolean = false,
     val scanMessage: ScanMessage? = null,
     /** v1.5: trips (staff pick-up / drop-off, tasks) — planned up to today and done today. */
-    val trips: List<center.mycrm.driver.data.Trip> = emptyList()
+    val trips: List<center.mycrm.driver.data.Trip> = emptyList(),
+    /** v1.13: On duty + the pickup call, as CallMonitor sees them (shared with the service). */
+    val duty: CallMonitor.DutySnapshot = CallMonitor.DutySnapshot(),
+    val callBusy: Boolean = false,
+    /** the screen the driver was on before the call screen opened on top of it */
+    val callReturnTo: Screen = Screen.Home
 ) {
     val tripsPlanned: List<center.mycrm.driver.data.Trip> get() = trips.filter { !it.isDone }
     val tripsDone: List<center.mycrm.driver.data.Trip> get() = trips.filter { it.isDone }
@@ -157,7 +170,7 @@ sealed class UiEvent {
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val sb = SupabaseClient(app)
+    private val sb = SupabaseClient.get(app)   // v1.13: shared with the On duty service
     private val repo = Repository(sb)
     val updates = UpdateManager(app)
 
@@ -176,6 +189,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         center.mycrm.driver.pod.Pod.cleanup(app)
         bootstrap()
+        // v1.13: the call situation comes from CallMonitor (the service or our own poll writes it); a NEW_CALL / RING /
+        // REOPENED / CANCELLED_AFTER_ACCEPT event opens the call screen on top of whatever the driver was doing
+        CallMonitor.setService(app, CallMonitor.state.value.serviceRunning)
+        // the switch is on but the service is not running (the system killed it, or the app was just updated) → bring it back
+        if (DutyPrefs(app).onDuty && !CallMonitor.state.value.serviceRunning && sb.isSignedIn) DutyService.setOnDuty(app, true)
+        viewModelScope.launch {
+            var seenSeq = 0L
+            CallMonitor.state.collect { d ->
+                _state.update { it.copy(duty = d) }
+                val ev = d.event
+                if (ev != null && ev.seq > seenSeq) {
+                    seenSeq = ev.seq
+                    when (ev.kind) {
+                        CallRules.Transition.NEW_CALL, CallRules.Transition.REOPENED, CallRules.Transition.RE_RING, CallRules.Transition.RING,
+                        CallRules.Transition.CANCELLED_AFTER_ACCEPT -> if (_state.value.identity != null) openCallScreen()
+                        CallRules.Transition.CANCELLED_QUIET, CallRules.Transition.CLOSED_QUIET ->
+                            if (_state.value.screen == Screen.PickupCall) closeCallScreen()
+                        else -> {}
+                    }
+                }
+            }
+        }
     }
 
     // ---- Session -----------------------------------------------------------------------------
@@ -193,6 +228,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(identity = id, screen = Screen.Home, loading = true) }
                 refresh()
                 if (foreground) startPolling()
+                showPendingCall()
             } catch (e: AuthRequiredException) {
                 sb.signOut()
                 _state.update { it.copy(screen = Screen.Login, loginError = "Session expired — please sign in again") }
@@ -217,6 +253,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(identity = id, screen = Screen.Home, loading = true, busy = false) }
                 refresh()
                 if (foreground) startPolling()
+                showPendingCall()
             } catch (e: NotADriverException) {
                 sb.signOut()
                 _state.update { it.copy(busy = false, loginError = e.message) }
@@ -233,6 +270,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pendingRoute = null
         routeJob?.cancel()
         stopPolling()
+        // v1.13: a signed-out phone cannot be on duty
+        DutyService.setOnDuty(getApplication<Application>(), false)
+        CallMonitor.forgetAll(getApplication<Application>())
         sb.signOut()
         val keepUpdate = _state.value.update
         _state.value = UiState(screen = Screen.Login, update = keepUpdate, updateChecked = true)
@@ -284,6 +324,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refresh() {
         val id = _state.value.identity ?: return
         try { refreshMessages() } catch (_: Exception) { }
+        // v1.13: the pickup call — while the app is open we look every 10 s ourselves, on duty or not (the service does 30 s in the background)
+        try { CallMonitor.tick(getApplication<Application>(), "app") } catch (_: Exception) { }
         try {
             val snap = repo.loadSnapshot(id.driverName)
             _state.update {
@@ -368,7 +410,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         if (fixJob?.isActive == true || (fixJob != null && now - fixJobAt < 60_000)) return
         fixJobAt = now
-        fixJob = viewModelScope.async { center.mycrm.driver.pod.Pod.currentFix(getApplication(), 10_000L) }
+        fixJob = viewModelScope.async { center.mycrm.driver.pod.Pod.currentFix(getApplication<Application>(), 10_000L) }
     }
 
     private suspend fun awaitFix(maxWaitMs: Long): center.mycrm.driver.pod.Fix? {
@@ -384,7 +426,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val fix = awaitFix(10_000L)
                 val lines = center.mycrm.driver.pod.Pod.stampLines(order.orderNum, driver, takenAt, fix)
-                val out = center.mycrm.driver.pod.Pod.newProcessedFile(getApplication())
+                val out = center.mycrm.driver.pod.Pod.newProcessedFile(getApplication<Application>())
                 val file = center.mycrm.driver.pod.Pod.process(captured, out, lines)
                 _state.update { st ->
                     val cur = st.pod
@@ -417,7 +459,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val fix = awaitFix(10_000L)
                 val lines = center.mycrm.driver.pod.Pod.paymentStampLines(order.orderNum, driver, takenAt, fix)
-                val out = center.mycrm.driver.pod.Pod.newProcessedFile(getApplication())
+                val out = center.mycrm.driver.pod.Pod.newProcessedFile(getApplication<Application>())
                 val file = center.mycrm.driver.pod.Pod.process(captured, out, lines)
                 _state.update { st ->
                     val cur = st.payPhoto
@@ -852,6 +894,77 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toast("Update failed: ${e.message}")
             } finally {
                 _state.update { it.copy(updateBusy = false) }
+            }
+        }
+    }
+
+    // ---- v1.13: On duty + the pickup call -----------------------------------------------------------
+
+    /** The switch. The screen asks for the notification permission first (Android 13+); here we only start / stop. */
+    fun setOnDuty(on: Boolean) {
+        DutyService.setOnDuty(getApplication<Application>(), on)
+        if (on && !DutyPrefs(getApplication<Application>()).setupSeen) {
+            DutyPrefs(getApplication<Application>()).setupSeen = true
+            openDutySetup()
+        }
+    }
+
+    /** v1.13: the app was opened (or signed in) while a call is waiting / was cancelled after "coming" → show it at once. */
+    private fun showPendingCall() {
+        if (pendingOpenCall) { pendingOpenCall = false; openCallScreen(); return }
+        val c = _state.value.duty.call ?: return
+        if (c.isOpen || (c.status == "cancelled" && CallRules.cancelKind(c.cancelledReason) == CallRules.CancelKind.DISPATCHER)) openCallScreen()
+    }
+
+    /** MainActivity got the notification's intent (open_call) — before or after bootstrap. */
+    fun onOpenCallIntent() {
+        if (_state.value.identity != null) openCallScreen() else pendingOpenCall = true
+    }
+    private var pendingOpenCall = false
+
+    fun openDutySetup() { _state.update { if (it.identity != null && it.screen != Screen.PickupCall) it.copy(screen = Screen.DutySetup) else it } }
+    fun closeDutySetup() { _state.update { if (it.screen == Screen.DutySetup) it.copy(screen = Screen.Home, tab = Tab.Settings) else it } }
+
+    fun testRing() {
+        if (!CallMonitor.testRing(getApplication<Application>())) toast("Could not play the ringtone")
+    }
+
+    fun stopRinging() = CallMonitor.stopRinging(getApplication<Application>())
+
+    /** Opens the call screen (from the notification, from an event, or from the banner) and tells the server "seen". */
+    fun openCallScreen() {
+        val cur = _state.value
+        if (cur.identity == null) return
+        if (cur.screen != Screen.PickupCall) {
+            _state.update { it.copy(screen = Screen.PickupCall, callReturnTo = if (it.screen == Screen.Map || it.screen is Screen.OrderDetail) it.screen else Screen.Home) }
+        }
+        viewModelScope.launch { CallMonitor.opened(getApplication<Application>()) }
+    }
+
+    fun closeCallScreen() {
+        CallMonitor.stopRinging(getApplication<Application>())
+        CallMonitor.dismiss(getApplication<Application>())
+        _state.update { if (it.screen == Screen.PickupCall) it.copy(screen = it.callReturnTo, callReturnTo = Screen.Home) else it }
+    }
+
+    /** "Coming in N min" / "Can't come: reason" — one tap; the server refuses a second answer except accepted → can't come once. */
+    fun answerCall(reply: String, minutes: Int?, reason: String?) {
+        if (_state.value.callBusy) return
+        viewModelScope.launch {
+            _state.update { it.copy(callBusy = true) }
+            try {
+                val c = CallMonitor.answer(getApplication<Application>(), reply, minutes, reason)
+                if (c != null) toast(if (reply == "eta") "Sent: coming in $minutes min" else "Sent: can't come")
+            } catch (e: AuthRequiredException) {
+                signOut()
+                _state.update { it.copy(loginError = "Session expired — please sign in again") }
+            } catch (e: SupabaseException) {
+                toast(e.message ?: "Server refused the answer")
+                try { CallMonitor.tick(getApplication<Application>(), "answer-retry") } catch (_: Exception) { }
+            } catch (e: Exception) {
+                toast("No connection — the answer was NOT sent. Try again.")
+            } finally {
+                _state.update { it.copy(callBusy = false) }
             }
         }
     }

@@ -230,7 +230,7 @@ object Rules {
         return core.split('.').map { it.toIntOrNull() ?: 0 }
     }
 
-    /** true when remote is strictly newer than local. */
+    /** true when remote is strictly newer than local. v1.13: the same core with a suffix on the phone (1.13.0-rc1) is OLDER than 1.13.0. */
     fun isNewerVersion(remote: String?, local: String?): Boolean {
         val r = parseVersion(remote)
         val l = parseVersion(local)
@@ -241,8 +241,10 @@ object Rules {
             val b = l.getOrElse(i) { 0 }
             if (a != b) return a > b
         }
-        return false
+        return hasSuffix(local) && !hasSuffix(remote)
     }
+
+    private fun hasSuffix(v: String?): Boolean = v?.trim()?.removePrefix("v")?.contains('-') == true
 
     /** versionCode used by CI: 1.2.3 → 10203. */
     fun versionCodeOf(v: String?): Int {
